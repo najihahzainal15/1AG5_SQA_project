@@ -111,7 +111,6 @@ $records = $pdo->query("SELECT m.*, e.equipment_name, e.serial_number, u.full_na
 
 require_once '../includes/navigation.php';
 ?>
-
 <!-- PAGE HEADER -->
 <div class="hd">
     <div>
