@@ -11,6 +11,7 @@ if (!isset($_SESSION['user_id']) || !isset($_SESSION['role'])) {
     exit();
 }
 
+
 $isAdmin = ($_SESSION['role'] === 'admin');
 $user_id = $_SESSION['user_id'];
 $errors = [];
