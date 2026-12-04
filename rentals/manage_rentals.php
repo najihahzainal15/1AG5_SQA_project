@@ -13,6 +13,9 @@ if (session_status() === PHP_SESSION_NONE) {
 
 require_once __DIR__ . '/../config/db_connection.php';
 
+// "Today" must be Malaysian time everywhere on this page (save logic included)
+date_default_timezone_set('Asia/Kuala_Lumpur');
+
 // 2. Page variables & login check
 $pageTitle = 'Rentals';
 $activePage = 'rt';
@@ -31,6 +34,45 @@ $reopen = null; // posted values to refill the form when validation fails
 const RENTAL_STATUSES  = ['Reserved', 'Active', 'Overdue', 'Returned', 'Cancelled'];
 const CLOSED_STATUSES  = ['Returned', 'Cancelled'];
 const DELIVERY_METHODS = ['pickup' => 'Pickup', 'delivery' => 'Delivery'];
+
+/**
+ * Number of rental days, counting both the start and the end date.
+ * days = (end - start) + 1, e.g. 20 Nov -> 20 Nov = 1 day, 20 Nov -> 23 Nov = 4 days.
+ */
+function rentalDays(string $start, string $end): int
+{
+    $diff = (new DateTime($start))->diff(new DateTime($end));
+    return max(1, (int)$diff->days + 1);
+}
+
+/**
+ * Per-day rate for an item, depending on how many days it is rented.
+ * Mirrors the tiers set up in the Equipment module:
+ *   1-3 days = rental_rate, 4-6 = rate_4_6, 7-9 = rate_7_9, 10+ = rate_10_plus
+ * A blank tier falls back to the tier before it. Accessories use one daily rate.
+ */
+function dailyRateForDays(array $eq, int $days): float
+{
+    $r1 = (float)($eq['rental_rate'] ?? 0);
+    if (($eq['category'] ?? '') === 'Accessories') return $r1;
+
+    $has = fn($k) => isset($eq[$k]) && $eq[$k] !== '';
+    $r4  = $has('rate_4_6')      ? (float)$eq['rate_4_6']      : $r1;
+    $r7  = $has('rate_7_9')      ? (float)$eq['rate_7_9']      : $r4;
+    $r10 = $has('rate_10_plus')  ? (float)$eq['rate_10_plus']  : $r7;
+
+    if ($days >= 10) return $r10;
+    if ($days >= 7)  return $r7;
+    if ($days >= 4)  return $r4;
+    return $r1;
+}
+
+/** Total cost for the whole rental. Flat-priced items are charged once, everything else per day. */
+function rentalTotal(array $eq, int $days): float
+{
+    if (($eq['pricing_type'] ?? 'daily') === 'flat') return (float)($eq['rental_rate'] ?? 0);
+    return round(dailyRateForDays($eq, $days) * $days, 2);
+}
 
 // 3. CSRF token
 if (empty($_SESSION['csrf_token'])) {
@@ -122,15 +164,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         if (empty($errors) && $end < $start) $errors[] = "End date must be on or after the start date.";
 
-        $rate = null;
+        $equip = null;
         if (empty($errors)) {
-            $eq = $pdo->prepare("SELECT rental_rate, equipment_status FROM equipment WHERE equipment_id = ?");
+            $eq = $pdo->prepare("SELECT rental_rate, pricing_type, category, rate_4_6, rate_7_9, rate_10_plus, equipment_status FROM equipment WHERE equipment_id = ?");
             $eq->execute([$equipId]);
             $equip = $eq->fetch(PDO::FETCH_ASSOC);
             if (!$equip) {
                 $errors[] = "Selected equipment does not exist.";
             } else {
-                $rate = (float)$equip['rental_rate'];
                 $isOpen = !in_array($status, CLOSED_STATUSES, true);
 
                 if ($isOpen) {
@@ -151,9 +192,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         if (empty($errors)) {
-            // Total cost = days x daily rate (minimum 1 day), calculated server-side
-            $days  = max(1, (int)round((strtotime($end) - strtotime($start)) / 86400));
-            $total = $days * $rate;
+            // A rental that starts in the future is automatically Reserved
+            // (Returned / Cancelled rentals are left as they are)
+            if ($start > date('Y-m-d') && !in_array($status, CLOSED_STATUSES, true)) {
+                $status = 'Reserved';
+            }
+
+            // Days = (end - start) + 1; the per-day rate depends on the number of days (tiered pricing).
+            // Calculated server-side.
+            $days  = rentalDays($start, $end);
+            $total = rentalTotal($equip, $days);
 
             try {
                 $pdo->beginTransaction();
@@ -250,9 +298,9 @@ if ($dueRows) {
 }
 
 // 5b. Fetch data
-$equipList = $pdo->query("SELECT equipment_id, equipment_name, rental_rate, equipment_status FROM equipment ORDER BY equipment_name")->fetchAll(PDO::FETCH_ASSOC);
+$equipList = $pdo->query("SELECT equipment_id, equipment_name, category, rental_rate, pricing_type, rate_4_6, rate_7_9, rate_10_plus, equipment_status FROM equipment ORDER BY equipment_name")->fetchAll(PDO::FETCH_ASSOC);
 
-$rentals = $pdo->query("SELECT r.*, e.equipment_name, e.rental_rate
+$rentals = $pdo->query("SELECT r.*, e.equipment_name, e.category, e.rental_rate, e.pricing_type, e.rate_4_6, e.rate_7_9, e.rate_10_plus
     FROM rentals r LEFT JOIN equipment e ON r.equipment_id = e.equipment_id
     ORDER BY r.rental_id DESC")->fetchAll(PDO::FETCH_ASSOC);
 
@@ -351,6 +399,9 @@ require_once '../includes/navigation.php';
                     $code = 'R-' . str_pad($r['rental_id'], 4, '0', STR_PAD_LEFT);
                     $badge = $statusBadge[$r['rental_status']] ?? 'S';
                     $isDelivery = ($r['delivery_method'] === 'delivery');
+                    $rDays = rentalDays($r['start_date'], $r['end_date']);
+                    $isFlat = (($r['pricing_type'] ?? 'daily') === 'flat');
+                    $rRate = dailyRateForDays($r, $rDays);
                     ?>
                     <tr class="m data-row" data-status="<?= htmlspecialchars($r['rental_status']) ?>" data-delivery="<?= htmlspecialchars($r['delivery_method']) ?>">
                         <td><span class="id"><?= $code ?></span></td>
@@ -407,7 +458,13 @@ require_once '../includes/navigation.php';
                                 </div>
                                 <div style="flex: 1;">
                                     <div style="font-weight: 600; margin-bottom: 2px;">Rental Rate</div>
-                                    <div style="color: #64748b; font-size: 12px;">RM <?= number_format($r['rental_rate'] ?? 0, 2) ?> / day</div>
+                                    <div style="color: #64748b; font-size: 12px;">
+                                        <?php if ($isFlat): ?>
+                                            RM <?= number_format($r['rental_rate'] ?? 0, 2) ?> (flat)
+                                        <?php else: ?>
+                                            RM <?= number_format($rRate, 2) ?> / day &times; <?= $rDays ?> day<?= $rDays > 1 ? 's' : '' ?>
+                                        <?php endif; ?>
+                                    </div>
                                 </div>
                                 <div style="flex: 2;">
                                     <div style="font-weight: 600; margin-bottom: 2px;"><?= $isDelivery ? 'Delivery address' : 'Pickup point' ?></div>
@@ -550,7 +607,12 @@ require_once '../includes/navigation.php';
                     <select name="equipment_id" id="formEquip" onchange="updateTotal()">
                         <option value="">Select...</option>
                         <?php foreach ($equipList as $eq): ?>
-                            <option value="<?= (int)$eq['equipment_id'] ?>" data-rate="<?= htmlspecialchars($eq['rental_rate']) ?>">
+                            <option value="<?= (int)$eq['equipment_id'] ?>" data-rate="<?= htmlspecialchars($eq['rental_rate']) ?>"
+                                data-type="<?= htmlspecialchars($eq['pricing_type']) ?>"
+                                data-cat="<?= htmlspecialchars($eq['category']) ?>"
+                                data-r46="<?= htmlspecialchars((string)$eq['rate_4_6']) ?>"
+                                data-r79="<?= htmlspecialchars((string)$eq['rate_7_9']) ?>"
+                                data-r10="<?= htmlspecialchars((string)$eq['rate_10_plus']) ?>">
                                 EQ-<?= str_pad($eq['equipment_id'], 3, '0', STR_PAD_LEFT) ?> · <?= htmlspecialchars($eq['equipment_name']) ?> (<?= ucfirst(htmlspecialchars($eq['equipment_status'])) ?>)
                             </option>
                         <?php endforeach; ?>
@@ -558,7 +620,7 @@ require_once '../includes/navigation.php';
                 </div>
                 <div>
                     <label>Rental Start *</label>
-                    <input type="date" name="start_date" id="formStart" onchange="updateTotal()">
+                    <input type="date" name="start_date" id="formStart" onchange="autoReserve(); updateTotal()">
                 </div>
                 <div>
                     <label>Rental End *</label>
@@ -590,7 +652,7 @@ require_once '../includes/navigation.php';
                 </div>
             </div>
 
-            <div style="font-size:12px; color:#64748b; margin-bottom:22px;">ℹ Total cost is calculated automatically (days × daily rate).</div>
+            <div style="font-size:12px; color:#64748b; margin-bottom:22px;">ℹ Total cost is calculated automatically: days = (end date − start date) + 1, and the daily rate depends on the number of days rented (flat-priced items are charged once).</div>
 
             <div style="text-align:right; display:flex; justify-content:flex-end; gap:12px;">
                 <button type="button" onclick="closeModal('formModal')" style="padding:10px 20px; background:#fff; border:1px solid #cbd5e1; color:#334155; border-radius:6px; cursor:pointer; font-weight:600; font-size:14px; font-family: 'Inter', sans-serif;">Cancel</button>
@@ -681,6 +743,19 @@ require_once '../includes/navigation.php';
         return !!hit;
     }
 
+    // If the start date is moved to a future date, switch the status to Reserved
+    // (the server enforces this too; Returned / Cancelled are left alone)
+    function autoReserve() {
+        var s = document.getElementById('formStart').value;
+        var st = document.getElementById('formStatus');
+        var today = new Date().toLocaleDateString('en-CA', {
+            timeZone: 'Asia/Kuala_Lumpur'
+        }); // YYYY-MM-DD
+        if (s && s > today && st.value !== 'Returned' && st.value !== 'Cancelled') {
+            st.value = 'Reserved';
+        }
+    }
+
     // Live estimate of total cost (server recalculates on save)
     function updateTotal() {
         checkOverlap();
@@ -692,8 +767,26 @@ require_once '../includes/navigation.php';
             out.textContent = '—';
             return;
         }
-        var days = Math.max(1, Math.round((new Date(e) - new Date(s)) / 86400000));
-        out.textContent = 'RM ' + (days * parseFloat(opt.dataset.rate)).toFixed(2) + ' (' + days + ' day' + (days > 1 ? 's' : '') + ')';
+        // days = (end - start) + 1 (dates parsed as UTC so daylight saving cannot skew the result)
+        var days = Math.max(1, Math.round((Date.parse(e) - Date.parse(s)) / 86400000) + 1);
+        var d = opt.dataset;
+        var base = parseFloat(d.rate) || 0;
+        var label = days + ' day' + (days > 1 ? 's' : '');
+
+        if (d.type === 'flat') {
+            out.textContent = 'RM ' + base.toFixed(2) + ' (flat)';
+            return;
+        }
+
+        // Tiered daily rate: 1-3 / 4-6 / 7-9 / 10+ days; blank tiers fall back to the previous tier
+        var rate = base;
+        if (d.cat !== 'Accessories') {
+            var r46 = d.r46 !== '' ? parseFloat(d.r46) : base;
+            var r79 = d.r79 !== '' ? parseFloat(d.r79) : r46;
+            var r10 = d.r10 !== '' ? parseFloat(d.r10) : r79;
+            rate = days >= 10 ? r10 : days >= 7 ? r79 : days >= 4 ? r46 : base;
+        }
+        out.textContent = 'RM ' + (days * rate).toFixed(2) + ' (' + label + ' × RM ' + rate.toFixed(2) + ')';
     }
 
     function fillForm(d) {
