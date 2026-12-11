@@ -131,11 +131,17 @@ $suppliers = $stmt->fetchAll(PDO::FETCH_ASSOC);
 $equipmentStmt = $pdo->query("
     SELECT
         equipment_id,
+        serial_number,
         supplier_id,
         equipment_name,
         brand,
         category,
         rental_rate,
+        pricing_type,
+        rate_4_6,
+        rate_7_9,
+        rate_10_plus,
+        with_camera_rate,
         purchase_price,
         equipment_status
     FROM equipment
@@ -316,7 +322,7 @@ require_once __DIR__ . '/../includes/navigation.php';
 
                                         <div class="equipment-name">
                                             <strong><?= htmlspecialchars($item['equipment_name']) ?></strong>
-                                            <small>EQ-<?= str_pad($item['equipment_id'], 3, '0', STR_PAD_LEFT) ?></small>
+                                            <small><?= htmlspecialchars($item['serial_number'] ?? 'N/A') ?></small>
                                         </div>
 
                                         <div class="equipment-detail">
@@ -325,8 +331,22 @@ require_once __DIR__ . '/../includes/navigation.php';
                                         </div>
 
                                         <div class="equipment-detail">
-                                            <small>Rental rate</small>
-                                            <strong>RM <?= number_format((float)$item['rental_rate'], 2) ?></strong>
+                                            <small>Pricing breakdown</small>
+                                            <strong>
+                                                <?php if (($item['pricing_type'] ?? 'daily') === 'flat'): ?>
+                                                    Flat: RM <?= number_format((float)$item['rental_rate'], 2) ?>
+                                                <?php elseif (($item['category'] ?? '') === 'Accessories'): ?>
+                                                    Daily: RM <?= number_format((float)$item['rental_rate'], 2) ?>/day<?php if ($item['with_camera_rate'] !== null): ?><br>With camera: RM <?= number_format((float)$item['with_camera_rate'], 2) ?>/day<?php endif; ?>
+                                                <?php else: ?>
+                                                    <?php $rate4 = $item['rate_4_6'] !== null ? (float)$item['rate_4_6'] : (float)$item['rental_rate']; ?>
+                                                    <?php $rate7 = $item['rate_7_9'] !== null ? (float)$item['rate_7_9'] : $rate4; ?>
+                                                    <?php $rate10 = $item['rate_10_plus'] !== null ? (float)$item['rate_10_plus'] : $rate7; ?>
+                                                    1–3 days: RM <?= number_format((float)$item['rental_rate'], 2) ?>/day<br>
+                                                    4–6 days: RM <?= number_format($rate4, 2) ?>/day<br>
+                                                    7–9 days: RM <?= number_format($rate7, 2) ?>/day<br>
+                                                    10+ days: RM <?= number_format($rate10, 2) ?>/day
+                                                <?php endif; ?>
+                                            </strong>
                                         </div>
 
                                         <div class="equipment-detail">
@@ -427,7 +447,7 @@ body.modal-open{overflow:hidden}
 <div id="supplierModal" class="supplier-modal-overlay"
      onclick="if(event.target===this) closeSupplierModal()">
     <div class="supplier-modal" role="dialog" aria-modal="true" aria-labelledby="supplierModalTitle">
-        <h2 id="supplierModalTitle">New · Suppliers</h2>
+        <h2 id="supplierModalTitle">New Supplier</h2>
 
         <form method="POST" action="<?= htmlspecialchars($managePage) ?>" id="supplierForm">
             <input type="hidden" name="supplier_action" id="supplierAction" value="add">
@@ -549,7 +569,7 @@ function openAddSupplierModal() {
     document.getElementById('supplierForm').reset();
     document.getElementById('supplierAction').value = 'add';
     document.getElementById('supplierId').value = '';
-    document.getElementById('supplierModalTitle').textContent = 'New · Suppliers';
+    document.getElementById('supplierModalTitle').textContent = 'New Supplier';
     document.getElementById('supplierStatus').value = 'active';
     showSupplierModal();
 }
@@ -564,7 +584,7 @@ function openEditSupplierModal(button) {
     document.getElementById('supplierEmail').value = button.dataset.email || '';
     document.getElementById('supplierAddress').value = button.dataset.address || '';
     document.getElementById('supplierStatus').value = button.dataset.status || 'active';
-    document.getElementById('supplierModalTitle').textContent = 'Edit · Suppliers';
+    document.getElementById('supplierModalTitle').textContent = 'Edit Supplier';
     showSupplierModal();
 }
 
@@ -633,7 +653,7 @@ document.addEventListener('DOMContentLoaded', function() {
     document.getElementById('supplierStatus').value =
         <?= json_encode($formData['supplier_status']) ?>;
     document.getElementById('supplierModalTitle').textContent =
-        <?= json_encode(($_POST['supplier_action'] ?? 'add') === 'update' ? 'Edit · Suppliers' : 'New · Suppliers') ?>;
+        <?= json_encode(($_POST['supplier_action'] ?? 'add') === 'update' ? 'Edit Supplier' : 'New Supplier') ?>;
     showSupplierModal();
 });
 <?php endif; ?>

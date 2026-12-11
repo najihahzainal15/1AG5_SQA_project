@@ -129,7 +129,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $phone     = trim($_POST['phone'] ?? '');
         $email     = trim($_POST['email'] ?? '');
         $ic        = trim($_POST['ic_passport'] ?? '');
-        $equipId   = (int)($_POST['equipment_id'] ?? 0);
+        $serialNumber = trim($_POST['serial_number'] ?? '');
+        $equipId = 0;
+        if ($serialNumber !== '') {
+            $serialLookup = $pdo->prepare("SELECT equipment_id FROM equipment WHERE serial_number = ?");
+            $serialLookup->execute([$serialNumber]);
+            $equipId = (int)$serialLookup->fetchColumn();
+        }
         $start     = $_POST['start_date'] ?? '';
         $end       = $_POST['end_date'] ?? '';
         $status    = $_POST['rental_status'] ?? '';
@@ -243,7 +249,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'phone' => $phone,
                 'email' => $email,
                 'ic_passport' => $ic,
-                'equipment_id' => $equipId ?: '',
+                'serial_number' => $serialNumber,
                 'start_date' => $start,
                 'end_date' => $end,
                 'rental_status' => $status,
@@ -298,9 +304,9 @@ if ($dueRows) {
 }
 
 // 5b. Fetch data
-$equipList = $pdo->query("SELECT equipment_id, equipment_name, category, rental_rate, pricing_type, rate_4_6, rate_7_9, rate_10_plus, equipment_status FROM equipment ORDER BY equipment_name")->fetchAll(PDO::FETCH_ASSOC);
+$equipList = $pdo->query("SELECT equipment_id, serial_number, equipment_name, category, rental_rate, pricing_type, rate_4_6, rate_7_9, rate_10_plus, equipment_status FROM equipment ORDER BY equipment_name")->fetchAll(PDO::FETCH_ASSOC);
 
-$rentals = $pdo->query("SELECT r.*, e.equipment_name, e.category, e.rental_rate, e.pricing_type, e.rate_4_6, e.rate_7_9, e.rate_10_plus
+$rentals = $pdo->query("SELECT r.*, e.serial_number, e.equipment_name, e.category, e.rental_rate, e.pricing_type, e.rate_4_6, e.rate_7_9, e.rate_10_plus
     FROM rentals r LEFT JOIN equipment e ON r.equipment_id = e.equipment_id
     ORDER BY r.rental_id DESC")->fetchAll(PDO::FETCH_ASSOC);
 
@@ -407,7 +413,7 @@ require_once '../includes/navigation.php';
                         <td><span class="id"><?= $code ?></span></td>
                         <td><?= htmlspecialchars($r['cust_name']) ?></td>
                         <td><?= htmlspecialchars($r['phone']) ?></td>
-                        <td><?= htmlspecialchars($r['equipment_name'] ?? 'N/A') ?></td>
+                        <td><?= htmlspecialchars($r['equipment_name'] ?? 'N/A') ?> (<?= htmlspecialchars($r['serial_number'] ?? 'N/A') ?>)</td>
                         <td><?= htmlspecialchars($r['start_date']) ?></td>
                         <td><?= htmlspecialchars($r['end_date']) ?></td>
                         <td><span class="bd <?= $isDelivery ? 'B' : 'S' ?>"><?= $isDelivery ? 'Delivery' : 'Pickup' ?></span></td>
@@ -446,7 +452,7 @@ require_once '../includes/navigation.php';
                                 </div>
                                 <div style="flex: 1;">
                                     <div style="font-weight: 600; margin-bottom: 2px;"><?= htmlspecialchars($r['equipment_name'] ?? 'N/A') ?></div>
-                                    <div style="color: #94a3b8; font-size: 12px;">EQ-<?= str_pad($r['equipment_id'], 3, '0', STR_PAD_LEFT) ?></div>
+                                    <div style="color: #94a3b8; font-size: 12px;"><?= htmlspecialchars($r['serial_number'] ?? 'N/A') ?></div>
                                 </div>
                                 <div style="flex: 1;">
                                     <div style="font-weight: 600; margin-bottom: 2px;">IC / Passport</div>
@@ -604,16 +610,16 @@ require_once '../includes/navigation.php';
                 </div>
                 <div style="grid-column: 1 / -1;">
                     <label>Equipment *</label>
-                    <select name="equipment_id" id="formEquip" onchange="updateTotal()">
+                    <select name="serial_number" id="formEquip" onchange="updateTotal()">
                         <option value="">Select...</option>
                         <?php foreach ($equipList as $eq): ?>
-                            <option value="<?= (int)$eq['equipment_id'] ?>" data-rate="<?= htmlspecialchars($eq['rental_rate']) ?>"
+                            <option value="<?= htmlspecialchars($eq['serial_number'], ENT_QUOTES, 'UTF-8') ?>" data-equipment-id="<?= (int)$eq['equipment_id'] ?>" data-rate="<?= htmlspecialchars($eq['rental_rate']) ?>"
                                 data-type="<?= htmlspecialchars($eq['pricing_type']) ?>"
                                 data-cat="<?= htmlspecialchars($eq['category']) ?>"
                                 data-r46="<?= htmlspecialchars((string)$eq['rate_4_6']) ?>"
                                 data-r79="<?= htmlspecialchars((string)$eq['rate_7_9']) ?>"
                                 data-r10="<?= htmlspecialchars((string)$eq['rate_10_plus']) ?>">
-                                EQ-<?= str_pad($eq['equipment_id'], 3, '0', STR_PAD_LEFT) ?> · <?= htmlspecialchars($eq['equipment_name']) ?> (<?= ucfirst(htmlspecialchars($eq['equipment_status'])) ?>)
+                                <?= htmlspecialchars($eq['equipment_name']) ?> (<?= htmlspecialchars($eq['serial_number']) ?>) (<?= ucfirst(htmlspecialchars($eq['equipment_status'])) ?>)
                             </option>
                         <?php endforeach; ?>
                     </select>
@@ -715,7 +721,7 @@ require_once '../includes/navigation.php';
 
     // Returns true (and shows a warning) if this equipment is already booked on the chosen dates
     function checkOverlap() {
-        var eq = parseInt(document.getElementById('formEquip').value, 10) || 0;
+        var eq = parseInt(document.getElementById('formEquip').selectedOptions[0]?.dataset.equipmentId, 10) || 0;
         var s = document.getElementById('formStart').value;
         var e = document.getElementById('formEnd').value;
         var st = document.getElementById('formStatus').value;
@@ -795,7 +801,7 @@ require_once '../includes/navigation.php';
         document.getElementById('formPhone').value = d.phone || '';
         document.getElementById('formEmail').value = d.email || '';
         document.getElementById('formIc').value = d.ic_passport || '';
-        document.getElementById('formEquip').value = d.equipment_id || '';
+        document.getElementById('formEquip').value = d.serial_number || '';
         document.getElementById('formStart').value = d.start_date || '';
         document.getElementById('formEnd').value = d.end_date || '';
         // Staff cannot choose Cancelled (unless the rental is already cancelled)
