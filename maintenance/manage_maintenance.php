@@ -43,6 +43,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (empty($maintenance_status)) $errors[] = "Please select status.";
         if ($repair_cost < 0)           $errors[] = "Repair cost cannot be negative.";
 
+        // Prevent duplicate Return Inspection for the same rental
+        if ($action === 'add' && $record_type === 'Return Inspection' && !empty($rental_id)) {
+            $dupCheck = $pdo->prepare("SELECT maintenance_id FROM maintenance WHERE rental_id = ? AND record_type = 'Return Inspection'");
+            $dupCheck->execute([$rental_id]);
+            if ($dupCheck->fetch()) {
+                $errors[] = "A return inspection record already exists for this rental.";
+            }
+        }
+
         if (empty($errors)) {
             try {
                 $pdo->beginTransaction();
@@ -73,11 +82,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 exit();
             } catch (Exception $e) {
                 $pdo->rollBack();
+                $success = "";
                 $errors[] = "Database error. Changes were rolled back.";
             }
         }
     }
 
+    
     // ==========================================
     // 3. DELETE RECORD (Admin Only)
     // ==========================================
@@ -112,7 +123,6 @@ $records = $pdo->query("SELECT m.*, e.equipment_name, e.serial_number, u.full_na
 
 require_once '../includes/navigation.php';
 ?>
-
 <!-- PAGE HEADER -->
 <div class="hd">
     <div>
