@@ -1,6 +1,6 @@
 <?php
 $host = 'localhost';
-$dbname = '1AG5_SQA_project';
+$dbname = '1ag5_sqa_integration_test';
 $username = 'root';
 $password = '';
 $port = '3306';
